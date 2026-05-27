@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>염화 나트륨 용해 시뮬레이션</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #f0f4f8;
+    font-family: 'Malgun Gothic', sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-height: 100vh;
+    padding: 20px;
+  }
+  h1 {
+    font-size: 20px;
+    color: #2c3e50;
+    margin-bottom: 20px;
+    font-weight: bold;
+  }
+  #stage {
+    width: 600px;
+    height: 420px;
+    background: white;
+    border-radius: 16px;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.1);
+    position: relative;
+    overflow: hidden;
+  }
+  canvas {
+    width: 100%;
+    height: 100%;
+  }
+  #btn-container {
+    margin-top: 24px;
+    display: flex;
+    gap: 16px;
+    align-items: center;
+  }
+  .btn {
+    width: 120px;
+    height: 120px;
+    border-radius: 50%;
+    border: none;
+    font-size: 14px;
+    font-weight: bold;
+    cursor: pointer;
+    transition: transform 0.1s, box-shadow 0.1s;
+    line-height: 1.4;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.2);
+  }
+  .btn:active { transform: scale(0.95); }
+  #btn-dissolve {
+    background: linear-gradient(135deg, #3498db, #2980b9);
+    color: white;
+  }
+  #btn-dissolve:hover { box-shadow: 0 6px 16px rgba(52,152,219,0.5); }
+  #btn-dissolve:disabled {
+    background: #bdc3c7;
+    cursor: default;
+    box-shadow: none;
+  }
+  #btn-reset {
+    background: linear-gradient(135deg, #95a5a6, #7f8c8d);
+    color: white;
+  }
+  #btn-reset:hover { box-shadow: 0 6px 16px rgba(127,140,141,0.5); }
+  #description {
+    margin-top: 16px;
+    font-size: 14px;
+    color: #555;
+    text-align: center;
+    min-height: 24px;
+    font-weight: bold;
+  }
+  #step-indicator {
+    display: flex;
+    gap: 10px;
+    margin-top: 12px;
+  }
+  .dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #ccc;
+    transition: background 0.3s;
+  }
+  .dot.active { background: #3498db; }
+</style>
+</head>
+<body>
+<h1>⚗️ 염화 나트륨(NaCl)의 이온 결합과 용해</h1>
+<div id="stage">
+  <canvas id="canvas" width="600" height="420"></canvas>
+</div>
+<div id="btn-container">
+  <button class="btn" id="btn-dissolve" onclick="nextStep()">물에<br>용해하기</button>
+  <button class="btn" id="btn-reset" onclick="resetSim()">처음으로</button>
+</div>
+<div id="description">고체 염화 나트륨(NaCl) 결정 구조</div>
+<div id="step-indicator">
+  <div class="dot active" id="dot0"></div>
+  <div class="dot" id="dot1"></div>
+  <div class="dot" id="dot2"></div>
+</div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+let step = 0;
+let animFrame = null;
+let animProgress = 0;
+let animating = false;
+
+const COL_CL = '#2ecc71';
+const COL_NA = '#f1c40f';
+const COL_O  = '#e74c3c';   // 산소 빨간색
+const COL_H  = '#ffffff';   // 수소 흰색
+
+// ========== 유틸 ==========
+function circle(x, y, r, fill, stroke, sw=2) {
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI*2);
+  ctx.fillStyle = fill;
+  ctx.fill();
+  if (stroke) {
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = sw;
+    ctx.stroke();
+  }
+}
+
+function txt(str, x, y, size=12, color='#2c3e50', align='center', bold=false) {
+  ctx.font = `${bold?'bold ':''} ${size}px Malgun Gothic, sans-serif`;
+  ctx.fillStyle = color;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(str, x, y);
+}
+
+function arrowLine(x1, y1, x2, y2, color='#e74c3c', lw=2) {
+  const angle = Math.atan2(y2-y1, x2-x1);
+  const headLen = 10;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lw;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x2, y2);
+  ctx.lineTo(x2 - headLen*Math.cos(angle-0.4), y2 - headLen*Math.sin(angle-0.4));
+  ctx.lineTo(x2 - headLen*Math.cos(angle+0.4), y2 - headLen*Math.sin(angle+0.4));
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+// ========== 물 분자 그리기 (O 빨간색 + H 흰색 2개) ==========
+// cx, cy: 산소 중심, angle: 이온 방향 각도
+function drawWaterMolecule(cx, cy, angle) {
+  const oR = 11;  // 산소 반지름
+  const hR = 7;   // 수소 반지름
+  const hDist = 16; // O-H 거리
+
+  // H 위치: 산소 기준으로 좌우 벌어진 방향
+  // 물 분자 방향: 산소가 이온 쪽을 향하도록
+  // H 는 이온 반대 방향 양옆으로
+  const hAngle1 = angle + Math.PI - 0.45;
+  const hAngle2 = angle + Math.PI + 0.45;
+
+  const h1x = cx + hDist * Math.cos(hAngle1);
+  const h1y = cy + hDist * Math.sin(hAngle1);
+  const h2x = cx + hDist * Math.cos(hAngle2);
+  const h2y = cy + hDist * Math.sin(hAngle2);
+
+  // O-H 결합선
+  ctx.strokeStyle = '#aaa';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(h1x, h1y);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(h2x, h2y);
+  ctx.stroke();
+
+  // H 원자
+  circle(h1x, h1y, hR, COL_H, '#aaa', 1);
+  circle(h2x, h2y, hR, COL_H, '#aaa', 1);
+  txt('H', h1x, h1y, 7, '#555', 'center', true);
+  txt('H', h2x, h2y, 7, '#555', 'center', true);
+
+  // O 원자
+  circle(cx, cy, oR, COL_O, '#c0392b', 1.5);
+  txt('O', cx, cy, 8, '#fff', 'center', true);
+}
+
+// ========== STEP 0: 고체 NaCl 결정 ==========
+function drawStep0() {
+  ctx.clearRect(0, 0, 600, 420);
+  ctx.fillStyle = '#fafcff';
+  ctx.fillRect(0, 0, 600, 420);
+
+  txt('고체 NaCl 결정 구조', 300, 28, 15, '#2c3e50', 'center', true);
+
+  const grid = [
+    {type:'Na', x:200, y:130}, {type:'Cl', x:290, y:130}, {type:'Na', x:380, y:130},
+    {type:'Cl', x:200, y:215}, {type:'Na', x:290, y:215}, {type:'Cl', x:380, y:215},
+    {type:'Na', x:200, y:300}, {type:'Cl', x:290, y:300}, {type:'Na', x:380, y:300},
+  ];
+
+  // 결합선
+  ctx.strokeStyle = '#ccc';
+  ctx.lineWidth = 2;
+  const bonds = [
+    [0,1],[1,2],[3,4],[4,5],[6,7],[7,8],
+    [0,3],[3,6],[1,4],[4,7],[2,5],[5,8]
+  ];
+  bonds.forEach(([a,b])=>{
+    ctx.beginPath();
+    ctx.moveTo(grid[a].x, grid[a].y);
+    ctx.lineTo(grid[b].x, grid[b].y);
+    ctx.stroke();
+  });
+
+  // 이온
+  grid.forEach(ion => {
+    if(ion.type === 'Na') {
+      circle(ion.x, ion.y, 22, COL_NA, '#d4ac0d', 2.5);
+      txt('Na⁺', ion.x, ion.y, 11, '#5d4037', 'center', true);
+    } else {
+      circle(ion.x, ion.y, 26, COL_CL, '#27ae60', 2.5);
+      txt('Cl⁻', ion.x, ion.y, 11, '#1a5c3a', 'center', true);
+    }
+  });
+
+  // 화살표 설명
+  arrowLine(450, 160, 478, 140, '#e74c3c');
+  txt('이온 결합', 520, 132, 11, '#e74c3c', 'center');
+  arrowLine(450, 230, 478, 250, '#e74c3c');
+  txt('정전기적 인력', 526, 260, 11, '#e74c3c', 'center');
+
+  drawLegend(20, 370);
+}
+
+// ========== STEP 1: 물 분자에 둘러싸임 ==========
+function drawStep1(alpha=1) {
+  ctx.clearRect(0, 0, 600, 420);
+  ctx.fillStyle = '#fafcff';
+  ctx.fillRect(0, 0, 600, 420);
+
+  txt('이온이 물 분자에 둘러싸이는 과정', 300, 28, 15, '#2c3e50', 'center', true);
+
+  ctx.globalAlpha = Math.min(1, alpha);
+
+  const naX = 155, naY = 210;
+  const clX = 430, clY = 210;
+  const naIonR = 22;
+  const clIonR = 26;
+
+  // 물 분자 4개씩, 산소가 이온 쪽을 향하도록 배치
+  // Na+ 주변 - 물의 O(음극)가 Na+ 쪽을 향함
+  const naWaterAngles = [
+    -Math.PI/2,       // 위
+     Math.PI/2,       // 아래
+     Math.PI,         // 왼쪽
+     0,               // 오른쪽
+  ];
+
+  // 물 분자 중심(O) 위치: 이온 표면에서 약간 떨어진 곳
+  naWaterAngles.forEach(angle => {
+    const dist = naIonR + 22; // 이온 반지름 + 간격
+    const ox = naX + dist * Math.cos(angle);
+    const oy = naY + dist * Math.sin(angle);
+    // angle: 이온→물 방향, 물 분자의 O는 이온 쪽을 향함
+    drawWaterMolecule(ox, oy, angle);
+  });
+
+  // Na+ 이온
+  circle(naX, naY, naIonR, COL_NA, '#d4ac0d', 2.5);
+  txt('Na⁺', naX, naY, 13, '#5d4037', 'center', true);
+
+  // Cl- 주변 - 물의 H(양극)가 Cl- 쪽을 향함
+  const clWaterAngles = [
+    -Math.PI/2,
+     Math.PI/2,
+     Math.PI,
+     0,
+  ];
+
+  clWaterAngles.forEach(angle => {
+    const dist = clIonR + 22;
+    const ox = clX + dist * Math.cos(angle);
+    const oy = clY + dist * Math.sin(angle);
+    // Cl-는 음이온이므로 H 쪽이 가까워야 함
+    // → 물 분자를 180도 뒤집어서 H가 이온 쪽을 향하게
+    drawWaterMoleculeFlipped(ox, oy, angle);
+  });
+
+  // Cl- 이온
+  circle(clX, clY, clIonR, COL_CL, '#27ae60', 2.5);
+  txt('Cl⁻', clX, clY, 13, '#1a5c3a', 'center', true);
+
+  ctx.globalAlpha = 1;
+
+  // 구분선
+  ctx.setLineDash([6,4]);
+  ctx.strokeStyle = '#ddd';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(300, 60);
+  ctx.lineTo(300, 370);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // 설명 레이블
+  txt('Na⁺', naX, 68, 12, '#7d6608', 'center', true);
+  txt('Cl⁻', clX, 68, 12, '#1a5c3a', 'center', true);
+
+  // 하단 설명
+  ctx.fillStyle = '#eaf4fb';
+  ctx.beginPath();
+  ctx.roundRect(130, 382, 340, 28, 8);
+  ctx.fill();
+  txt('물 분자에 둘러싸인 상태', 300, 396, 13, '#2471a3', 'center', true);
+
+  drawLegend(20, 370);
+  drawWaterLegend(430, 370);
+}
+
+// Cl- 용: H가 이온 쪽을 향하는 물 분자
+function drawWaterMoleculeFlipped(cx, cy, angle) {
+  const oR = 11;
+  const hR = 7;
+  const hDist = 16;
+
+  // H가 이온 쪽(angle 방향), O가 반대쪽
+  const hAngle1 = angle - 0.45;
+  const hAngle2 = angle + 0.45;
+
+  const h1x = cx + hDist * Math.cos(hAngle1);
+  const h1y = cy + hDist * Math.sin(hAngle1);
+  const h2x = cx + hDist * Math.cos(hAngle2);
+  const h2y = cy + hDist * Math.sin(hAngle2);
+
+  // O는 이온 반대 방향
+  const oOffsetAngle = angle + Math.PI;
+  const ox2 = cx + 8 * Math.cos(oOffsetAngle);
+  const oy2 = cy + 8 * Math.sin(oOffsetAngle);
+
+  ctx.strokeStyle = '#aaa';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(ox2, oy2);
+  ctx.lineTo(h1x, h1y);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(ox2, oy2);
+  ctx.lineTo(h2x, h2y);
+  ctx.stroke();
+
+  circle(h1x, h1y, hR, COL_H, '#aaa', 1);
+  circle(h2x, h2y, hR, COL_H, '#aaa', 1);
+  txt('H', h1x, h1y, 7, '#555', 'center', true);
+  txt('H', h2x, h2y, 7, '#555', 'center', true);
+
+  circle(ox2, oy2, oR, COL_O, '#c0392b', 1.5);
+  txt('O', ox2, oy2, 8, '#fff', 'center', true);
+}
+
+// ========== STEP 2: 비커 안에 이온 분산 ==========
+function drawBeaker() {
+  ctx.strokeStyle = '#7f8c8d';
+  ctx.lineWidth = 3;
+  ctx.fillStyle = '#d6eaf8';
+
+  ctx.beginPath();
+  ctx.moveTo(130, 60);
+  ctx.lineTo(110, 380);
+  ctx.lineTo(490, 380);
+  ctx.lineTo(470, 60);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = 'rgba(52,152,219,0.15)';
+  ctx.beginPath();
+  ctx.moveTo(113, 370);
+  ctx.lineTo(487, 370);
+  ctx.lineTo(468, 90);
+  ctx.lineTo(132, 90);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(52,152,219,0.45)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for(let i=0; i<6; i++) {
+    const wx = 140 + i*58;
+    ctx.arc(wx, 88, 14, Math.PI, 0, true);
+  }
+  ctx.stroke();
+
+  txt('H₂O', 300, 52, 13, '#2980b9', 'center', true);
+}
+
+function drawStep2() {
+  ctx.clearRect(0, 0, 600, 420);
+  ctx.fillStyle = '#fafcff';
+  ctx.fillRect(0, 0, 600, 420);
+
+  txt('물에 완전히 용해된 NaCl', 300, 28, 15, '#2c3e50', 'center', true);
+
+  drawBeaker();
+
+  const ions = [
+    {type:'Na', x:210, y:175},
+    {type:'Cl', x:375, y:155},
+    {type:'Na', x:245, y:305},
+    {type:'Cl', x:390, y:295},
+  ];
+
+  ions.forEach(ion => {
+    // 점선 원 (물 분자 둘러싸임 암시)
+    ctx.setLineDash([4,3]);
+    ctx.strokeStyle = 'rgba(52,152,219,0.4)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(ion.x, ion.y, 38, 0, Math.PI*2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    if(ion.type === 'Na') {
+      circle(ion.x, ion.y, 20, COL_NA, '#d4ac0d', 2.5);
+      txt('Na⁺', ion.x, ion.y, 11, '#5d4037', 'center', true);
+    } else {
+      circle(ion.x, ion.y, 24, COL_CL, '#27ae60', 2.5);
+      txt('Cl⁻', ion.x, ion.y, 11, '#1a5c3a', 'center', true);
+    }
+  });
+
+  drawLegend(20, 370);
+  txt('이온들이 물 분자에 둘러싸여 자유롭게 이동', 300, 408, 12, '#555', 'center');
+}
+
+// ========== 범례 ==========
+function drawLegend(x, y) {
+  circle(x+8, y+8, 8, COL_NA, '#d4ac0d', 1.5);
+  txt('Na⁺ (나트륨 이온)', x+20, y+8, 11, '#5d4037', 'left');
+  circle(x+8, y+26, 9, COL_CL, '#27ae60', 1.5);
+  txt('Cl⁻ (염화 이온)', x+20, y+26, 11, '#1a5c3a', 'left');
+}
+
+function drawWaterLegend(x, y) {
+  circle(x+8, y+8, 7, COL_O, '#c0392b', 1.5);
+  txt('O (산소)', x+19, y+8, 11, '#922b21', 'left');
+  circle(x+8, y+26, 5, COL_H, '#aaa', 1);
+  txt('H (수소)', x+19, y+26, 11, '#555', 'left');
+}
+
+// ========== 단계 전환 ==========
+const descriptions = [
+  '고체 염화 나트륨(NaCl) 결정 구조',
+  '▶ 물 분자에 둘러싸인 상태',
+  '▶ 이온들이 물 속에서 자유롭게 분리됨'
+];
+
+function updateUI() {
+  document.getElementById('description').textContent = descriptions[step];
+  for(let i=0; i<3; i++) {
+    document.getElementById('dot'+i).classList.toggle('active', i===step);
+  }
+  document.getElementById('btn-dissolve').disabled = (step >= 2);
+}
+
+function nextStep() {
+  if(animating || step >= 2) return;
+  step++;
+  if(step === 1) animateStep1();
+  else animateStep2();
+  updateUI();
+}
+
+function animateStep1() {
+  animating = true;
+  animProgress = 0;
+  function loop() {
+    animProgress += 0.025;
+    drawStep1(animProgress);
+    if(animProgress < 1) animFrame = requestAnimationFrame(loop);
+    else { drawStep1(1); animating = false; }
+  }
+  loop();
+}
+
+function animateStep2() {
+  animating = true;
+  animProgress = 0;
+  function loop() {
+    animProgress += 0.03;
+    ctx.globalAlpha = Math.min(1, animProgress);
+    drawStep2();
+    ctx.globalAlpha = 1;
+    if(animProgress < 1) animFrame = requestAnimationFrame(loop);
+    else { drawStep2(); animating = false; }
+  }
+  loop();
+}
+
+function resetSim() {
+  if(animFrame) cancelAnimationFrame(animFrame);
+  animating = false;
+  step = 0;
+  updateUI();
+  drawStep0();
+}
+
+drawStep0();
+updateUI();
+</script>
+</body>
+</html>
